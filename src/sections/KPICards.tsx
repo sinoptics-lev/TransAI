@@ -41,7 +41,7 @@ export function KPICards({ data }: Props) {
     },
     {
       label: 'Высвобождение трудозатрат',
-      value: formatNum(data.totalLaborClaimed),
+      value: data.totalLaborClaimed.toLocaleString('ru-RU', { minimumFractionDigits: 1, maximumFractionDigits: 2 }),
       delta: 'человек (заявлено)',
       borderColor: '#f59e0b',
     },

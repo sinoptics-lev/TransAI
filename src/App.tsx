@@ -1,7 +1,7 @@
 import { useState, useCallback, useMemo, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useDashboardData, computeDashboardData, computeEfficiencyData } from '@/hooks/useDashboardData';
-import { parseTwoXLSX, exportEnrichedRM, setRMHeaders, exportFullReport, parseAIFile } from '@/hooks/useXLSXParser';
+import { synchronizeImport, exportEnrichedRM, setRMHeaders, exportFullReport } from '@/hooks/useXLSXParser';
 import { useLocalStorageProjects } from '@/hooks/useLocalStorage';
 import { TooltipProvider } from '@/components/TooltipContext';
 import { FileUploader } from '@/components/FileUploader';
@@ -18,8 +18,7 @@ import { FinancialEffect } from '@/sections/FinancialEffect';
 import { ProjectEfficiency } from '@/sections/ProjectEfficiency';
 import { ProjectsTable } from '@/sections/ProjectsTable';
 import { DynamicsChart } from '@/sections/DynamicsChart';
-import { uploadProjects, isApiAvailable } from '@/lib/api';
-import type { AIAnalysisMap } from '@/lib/api';
+import { uploadProjects, isApiAvailable, fetchProjects, apiProjectToFrontend, guardStandaloneAI } from '@/lib/api';
 import type { Project, EfficiencyData } from '@/types/project';
 import { ServerOff, X, Maximize2, Download, Palette, Moon, Sun } from 'lucide-react';
 import brandbookImg from '@/assets/images/transai_brandbook_dashboard_1784122496011.jpg';
@@ -43,10 +42,10 @@ function App() {
   const [sessionFileNames, setSessionFileNames] = useState<{ rm: string; db: string; ai?: string } | null>(null);
   const [jsonDownloadUrl, setJsonDownloadUrl] = useState<string | null>(null);
   const [uploadLoading, setUploadLoading] = useState(false);
-  const [aiLoading, setAiLoading] = useState(false);
+  const aiLoading = false;
   const [saveToDbLoading, setSaveToDbLoading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [aiFileName, setAiFileName] = useState<string | null>(null);
+  const aiFileName: string | null = null;
   const [dbSaveMessage, setDbSaveMessage] = useState<string | null>(null);
   const [apiAvailable, setApiAvailable] = useState<boolean | null>(null);
   const [showBrandbookModal, setShowBrandbookModal] = useState(false);
@@ -80,8 +79,7 @@ function App() {
     isApiAvailable().then(setApiAvailable);
   }, []);
 
-  const effectiveProjects = sessionProjects ?? storedProjects;
-  const { data: jsonData, loading: jsonLoading } = useDashboardData(effectiveProjects ?? undefined);
+  const { data: jsonData, loading: jsonLoading, source: dataSource } = useDashboardData(sessionProjects ?? undefined, storedProjects, checked);
   const data = jsonData ?? null;
 
   // ===== Global filter state =====
@@ -155,149 +153,42 @@ function App() {
     return computeEfficiencyData(adjustedProjects);
   }, [data, adjustedProjects]);
 
-  // ===== File upload handler (two/three files) =====
+  // Promote only a matching, freshly read server snapshot.
   const handleFilesLoad = useCallback(async (rmFile: File, dbFile: File, aiFile?: File) => {
     setUploadLoading(true);
-    setUploadError(null);
-    setDbSaveMessage(null);
-    const result = await parseTwoXLSX(rmFile, dbFile, aiFile);
-    setUploadLoading(false);
-
-    if (result.error) {
-      setUploadError(result.error);
-      return;
-    }
-
-    setSessionProjects(result.projects);
-    setSessionFileNames({ rm: rmFile.name, db: dbFile.name, ai: aiFile?.name });
-    if (result.rmHeaders) setRMHeaders(result.rmHeaders);
-    saveToStorage(result.projects, `${rmFile.name} + ${dbFile.name}${aiFile ? ' + ' + aiFile.name : ''}`);
-    // Generate downloadable JSON blob
-    const jsonStr = JSON.stringify(result.projects, null, 2);
-    const blob = new Blob([jsonStr], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    setJsonDownloadUrl(url);
-
-    // ===== Extract AI data for DB =====
-    const aiData: AIAnalysisMap = {};
-    result.projects.forEach((p: Project) => {
-      if (p.aiAnalysis) {
-        const linkMatch = p.link.match(/\/issues\/(\d+)/);
-        const rmId = linkMatch ? Number(linkMatch[1]) : 0;
-        if (rmId > 0) aiData[rmId] = p.aiAnalysis;
-      }
-    });
-
-    // ===== Auto-save to database =====
-    if (result.projects.length > 0) {
-      setSaveToDbLoading(true);
-      try {
-        const uploadResult = await uploadProjects(result.projects, {
-          rmFilename: rmFile.name,
-          dbFilename: dbFile.name,
-          aiFilename: aiFile?.name,
-        }, Object.keys(aiData).length > 0 ? aiData : undefined);
-        if (uploadResult.ok) {
-          setDbSaveMessage('\u0410\u0432\u0442\u043e\u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435 \u0432 \u0411\u0414: ' + uploadResult.message);
-        } else {
-          setDbSaveMessage('\u0411\u0414: ' + uploadResult.message);
-        }
-      } catch (err) {
-        setDbSaveMessage('\u0411\u0413 \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u0430');
-      } finally {
-        setSaveToDbLoading(false);
-      }
-    }
-  }, [saveToStorage]);
-
-  // ===== Save to Database handler =====
-  const handleSaveToDatabase = useCallback(async (rmFile: File, dbFile: File, aiFile?: File) => {
-    if (!effectiveProjects || effectiveProjects.length === 0) {
-      setUploadError('Нет данных для сохранения. Сначала загрузите файлы.');
-      return;
-    }
-    // Extract AI data
-    const aiData: AIAnalysisMap = {};
-    effectiveProjects.forEach((p: Project) => {
-      if (p.aiAnalysis) {
-        const linkMatch = p.link.match(/\/issues\/(\d+)/);
-        const rmId = linkMatch ? Number(linkMatch[1]) : 0;
-        if (rmId > 0) aiData[rmId] = p.aiAnalysis;
-      }
-    });
     setSaveToDbLoading(true);
     setUploadError(null);
     setDbSaveMessage(null);
     try {
-      const result = await uploadProjects(effectiveProjects, {
-        rmFilename: rmFile.name,
-        dbFilename: dbFile.name,
-        aiFilename: aiFile?.name,
-      }, Object.keys(aiData).length > 0 ? aiData : undefined);
-      if (result.ok) {
-        setDbSaveMessage(result.message);
-      } else {
-        setUploadError(result.error || 'Ошибка сохранения в базу данных');
-      }
-    } catch (err) {
-      setUploadError('Ошибка сохранения: ' + (err instanceof Error ? err.message : String(err)));
+      const result = await synchronizeImport(rmFile, dbFile, aiFile, {
+        upload: (projects, aiData) => uploadProjects(projects, {
+          rmFilename: rmFile.name, dbFilename: dbFile.name, aiFilename: aiFile?.name,
+        }, Object.keys(aiData).length ? aiData : undefined),
+        read: async () => {
+          const response = await fetchProjects();
+          if (!response.ok) throw new Error(response.error || 'серверные данные недоступны');
+          return response.projects.map(p => apiProjectToFrontend({ ...p, aiAnalysis: response.aiData[p.rmId] || (p as any).aiAnalysis }));
+        },
+        apply: (projects, headers) => {
+          setSessionProjects(projects);
+          setSessionFileNames({ rm: rmFile.name, db: dbFile.name, ai: aiFile?.name });
+          setRMHeaders(headers);
+          saveToStorage(projects, `${rmFile.name} + ${dbFile.name}${aiFile ? ' + ' + aiFile.name : ''}`);
+          setJsonDownloadUrl(URL.createObjectURL(new Blob([JSON.stringify(projects, null, 2)], { type: 'application/json' })));
+        },
+      });
+      if (result.error) setUploadError(result.error);
+      else setDbSaveMessage('Сохранено в БД: ' + result.message);
     } finally {
+      setUploadLoading(false);
       setSaveToDbLoading(false);
     }
-  }, [effectiveProjects]);
+  }, [saveToStorage]);
 
   // ===== AI file standalone upload handler =====
-  const handleAIFileLoad = useCallback(async (aiFile: File) => {
-    if (!effectiveProjects || effectiveProjects.length === 0) return;
-    setAiLoading(true);
-    const aiResult = await parseAIFile(aiFile);
-    setAiLoading(false);
-    setAiFileName(aiFile.name);
-
-    // Clear old AI data and attach new
-    const updated = effectiveProjects.map(p => {
-      const linkMatch = p.link.match(/\/issues\/(\d+)/);
-      const origId = linkMatch ? Number(linkMatch[1]) : 0;
-      const newAnalysis = origId > 0 ? aiResult[origId] : undefined;
-      if (newAnalysis) {
-        return { ...p, aiAnalysis: newAnalysis };
-      }
-      const cleaned: Project = { ...p };
-      delete (cleaned as { aiAnalysis?: unknown }).aiAnalysis;
-      return cleaned;
-    });
-
-    setSessionProjects(updated);
-    saveToStorage(updated, sessionFileNames ? `${sessionFileNames.rm} + ${sessionFileNames.db} + ${aiFile.name}` : aiFile.name);
-
-    // ===== Auto-save AI analysis to DB =====
-    const aiData: AIAnalysisMap = {};
-    updated.forEach((p: Project) => {
-      if (p.aiAnalysis) {
-        const linkMatch = p.link.match(/\/issues\/(\d+)/);
-        const rmId = linkMatch ? Number(linkMatch[1]) : 0;
-        if (rmId > 0) aiData[rmId] = p.aiAnalysis;
-      }
-    });
-
-    if (Object.keys(aiData).length > 0) {
-      setSaveToDbLoading(true);
-      try {
-        const uploadResult = await uploadProjects(updated, {
-          rmFilename: sessionFileNames?.rm || '',
-          dbFilename: sessionFileNames?.db || '',
-          aiFilename: aiFile.name,
-        }, aiData);
-        if (uploadResult.ok) {
-          setDbSaveMessage('\u0418\u0418-\u0430\u043d\u0430\u043b\u0438\u0437 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d: ' + uploadResult.message);
-        }
-      } catch {
-        /* silent fail for AI-only save */
-      } finally {
-        setSaveToDbLoading(false);
-      }
-    }
-  }, [effectiveProjects, saveToStorage, sessionFileNames]);
+  const handleAIFileLoad = useCallback(async (_aiFile: File) => {
+    setUploadError(guardStandaloneAI());
+  }, []);
 
   const handleClearFiles = useCallback(() => {
     setSessionProjects(null);
@@ -467,7 +358,7 @@ function App() {
             <FileUploader
               onFilesLoad={handleFilesLoad}
               onAIFileLoad={handleAIFileLoad}
-              onSaveToDatabase={handleSaveToDatabase}
+              onSaveToDatabase={undefined}
               hasProjectData={false}
               isLoading={uploadLoading}
               aiLoading={aiLoading}
@@ -489,7 +380,7 @@ function App() {
 
   const effectiveFileNames = sessionFileNames
     ? { ...sessionFileNames, ai: aiFileName || sessionFileNames.ai }
-    : (storedFilename ? { rm: storedFilename, db: '', ai: aiFileName || undefined } : null);
+    : (dataSource === 'cache' && storedFilename ? { rm: storedFilename, db: '', ai: aiFileName || undefined } : null);
 
   return (
     <TooltipProvider>
@@ -504,6 +395,7 @@ function App() {
             onUploaderToggle={() => setShowUploader(prev => !prev)}
           />
 
+          {dataSource !== 'server' && !sessionProjects && <div role="alert" className="mb-3 text-amber-700">Серверный снимок недоступен. Показаны {dataSource === 'cache' ? 'локально сохранённые' : 'резервные'} данные, которые могут устареть.</div>}
           {/* File Upload — two files with AnimatePresence */}
           <AnimatePresence initial={false}>
             {showUploader && (
@@ -530,7 +422,7 @@ function App() {
                   <FileUploader
                     onFilesLoad={handleFilesLoad}
                     onAIFileLoad={handleAIFileLoad}
-                    onSaveToDatabase={apiAvailable ? handleSaveToDatabase : undefined}
+                    onSaveToDatabase={undefined}
                     hasProjectData={true}
                     isLoading={uploadLoading}
                     aiLoading={aiLoading}

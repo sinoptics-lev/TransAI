@@ -1,9 +1,22 @@
 import { useState, useEffect, useMemo } from 'react';
 import type { Project, DashboardData, DepartmentProjects, DepartmentCosts, DepartmentReduction, DepartmentFinancial, EfficiencyData } from '@/types/project';
 import { fetchProjects, apiProjectToFrontend } from '@/lib/api';
+import type { ProjectsResult } from '@/lib/api';
 
 function loadProjectsFromJSON(): Promise<Project[]> {
-  return fetch('./projects_data.json').then(res => res.json());
+  return fetch('./projects_data.json').then(res => { if (!res.ok) throw new Error('JSON недоступен'); return res.json(); });
+}
+
+export async function loadDashboardSnapshot(read: () => Promise<ProjectsResult>, cached: Project[] | null, fallback: () => Promise<Project[]>) {
+  try {
+    const result = await read();
+    if (result.ok && Array.isArray(result.projects)) return {
+      source: 'server' as const,
+      projects: result.projects.map(p => apiProjectToFrontend({ ...p, aiAnalysis: result.aiData?.[p.rmId] || (p as typeof p & { aiAnalysis?: Record<string, string> }).aiAnalysis })),
+    };
+  } catch { /* fall back explicitly */ }
+  if (cached?.length) return { source: 'cache' as const, projects: cached };
+  return { source: 'json' as const, projects: await fallback() };
 }
 
 export function computeDashboardData(projects: Project[]): DashboardData {
@@ -188,10 +201,11 @@ export function computeEfficiencyData(projects: Project[]): EfficiencyData {
   };
 }
 
-export function useDashboardData(externalProjects?: Project[] | null) {
+export function useDashboardData(externalProjects?: Project[] | null, cachedProjects: Project[] | null = null, cacheChecked = true) {
   const [jsonProjects, setJsonProjects] = useState<Project[] | null>(null);
   const [loading, setLoading] = useState(externalProjects === undefined);
   const [error, setError] = useState<string | null>(null);
+  const [source, setSource] = useState<'server' | 'cache' | 'json' | null>(null);
 
   useEffect(() => {
     if (externalProjects !== undefined) {
@@ -199,45 +213,14 @@ export function useDashboardData(externalProjects?: Project[] | null) {
       return;
     }
 
-    // Try API first, fallback to JSON
-    fetchProjects()
-      .then(result => {
-        if (result.ok && result.projects.length > 0) {
-          // Merge AI analysis data into projects
-          const rawProjects = result.projects as any[];
-          if (result.aiData && Object.keys(result.aiData).length > 0) {
-            rawProjects.forEach((p: any) => {
-              const rmId = Number(p.rmId || 0);
-              if (rmId > 0 && result.aiData[rmId]) {
-                p.aiAnalysis = result.aiData[rmId];
-              }
-            });
-          }
-          const projects = rawProjects.map(apiProjectToFrontend);
-          setJsonProjects(projects);
-          setLoading(false);
-        } else {
-          // Fallback to JSON file
-          return loadProjectsFromJSON()
-            .then(projects => {
-              setJsonProjects(projects);
-              setLoading(false);
-            });
-        }
-      })
-      .catch(() => {
-        // Fallback to JSON file on network error
-        loadProjectsFromJSON()
-          .then(projects => {
-            setJsonProjects(projects);
-            setLoading(false);
-          })
-          .catch(err => {
-            setError(err.message);
-            setLoading(false);
-          });
-      });
-  }, [externalProjects]);
+    if (!cacheChecked) return;
+    let cancelled = false;
+    setLoading(true);
+    loadDashboardSnapshot(fetchProjects, cachedProjects, loadProjectsFromJSON)
+      .then(result => { if (!cancelled) { setJsonProjects(result.projects); setSource(result.source); setError(null); setLoading(false); } })
+      .catch(err => { if (!cancelled) { setError(err.message); setLoading(false); } });
+    return () => { cancelled = true; };
+  }, [externalProjects, cachedProjects, cacheChecked]);
 
   const projects = externalProjects !== undefined && externalProjects !== null
     ? externalProjects
@@ -248,5 +231,5 @@ export function useDashboardData(externalProjects?: Project[] | null) {
     return computeDashboardData(projects);
   }, [projects]);
 
-  return { data, loading, error };
+  return { data, loading, error, source };
 }

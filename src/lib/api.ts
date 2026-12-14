@@ -4,6 +4,8 @@
  * Falls back to local-only mode if PHP API is unavailable.
  */
 
+import { validateLocalWorkbook } from '@/hooks/useXLSXParser';
+
 // API base path — resolved relative to current page URL
 const API_BASE = './api';
 
@@ -84,9 +86,10 @@ export async function isApiAvailable(): Promise<boolean> {
     }
   }
 
-  _apiAvailable = result === true;
-  console.log('[API] Available:', _apiAvailable, 'base:', API_BASE);
-  return _apiAvailable;
+  const available = result === true;
+  _apiAvailable = available ? true : null;
+  console.log('[API] Available:', available, 'base:', API_BASE);
+  return available;
 }
 
 export interface ApiProject {
@@ -124,6 +127,8 @@ export interface ApiProject {
   createdAt: string;
   createdDate?: string;
   updatedDate?: string;
+  tags?: string;
+  _raw?: (string | number)[];
 }
 
 export interface SingleValidationResult {
@@ -147,6 +152,10 @@ export interface UploadResult {
 
 export type AIData = Record<string, string>;
 export type AIAnalysisMap = Record<number, AIData>;
+
+export function guardStandaloneAI(): string {
+  return 'Отдельная загрузка ИИ заблокирована: сервер заменяет набор проектов, сохранение тегов не подтверждено.';
+}
 
 export interface ProjectsResult {
   ok: boolean;
@@ -181,10 +190,11 @@ async function safeJsonParse(response: Response): Promise<unknown | null> {
 }
 
 /**
- * Validate a single XLSX file (RM or DB).
- * If PHP API is unavailable, returns valid=true as fallback.
+ * Validate the actual XLSX locally without sending files to the server.
  */
 export async function validateSingleFile(file: File, type: 'rm' | 'db' | 'ai'): Promise<SingleValidationResult> {
+  return validateLocalWorkbook(file, type);
+  /*
   if (type === 'ai') {
     return { ok: true, valid: true, headers: [], missing: [], message: '\u2713 \u0417\u0430\u0433\u0440\u0443\u0436\u0435\u043d' };
   }
@@ -262,6 +272,7 @@ export async function validateSingleFile(file: File, type: 'rm' | 'db' | 'ai'): 
       message: '\u041e\u0448\u0438\u0431\u043a\u0430 \u0441\u0435\u0442\u0438. \u0412\u0430\u043b\u0438\u0434\u0430\u0446\u0438\u044f \u043f\u0440\u043e\u043f\u0443\u0449\u0435\u043d\u0430.',
     };
   }
+  */
 }
 
 /**
@@ -272,6 +283,41 @@ export async function uploadProjects(
   meta: { rmFilename?: string; dbFilename?: string; aiFilename?: string; notes?: string },
   aiData?: AIAnalysisMap
 ): Promise<UploadResult> {
+  const blocked = 'Загрузка заблокирована: сервер не подтвердил безопасный импорт safe-v1 и сохранение тегов.';
+  const fail = (message: string): UploadResult => ({ ok: false, batchId: 0, inserted: 0, previousDeleted: 0, message, error: message });
+  try {
+    const capability = await fetch(`${API_BASE}/upload.php?capabilities=1`, {
+      method: 'GET', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5000),
+    });
+    const data = await safeJsonParse(capability);
+    if (!capability.ok || !data || typeof data !== 'object' || Array.isArray(data)) return fail(blocked);
+    const contract = data as Record<string, unknown>;
+    const features = contract.capabilities;
+    if (contract.ok !== true || !features || typeof features !== 'object' || Array.isArray(features) ||
+        (features as Record<string, unknown>).snapshotImport !== 'safe-v1') return fail(blocked);
+  } catch {
+    return fail(blocked);
+  }
+  try {
+    const payload: Record<string, unknown> = { projects, meta };
+    if (aiData && Object.keys(aiData).length) payload.aiData = aiData;
+    const response = await fetch(`${API_BASE}/upload.php`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload), redirect: 'error', signal: AbortSignal.timeout(30000),
+    });
+    const data = await safeJsonParse(response);
+    if (!response.ok || !data || typeof data !== 'object' || Array.isArray(data)) {
+      const message = data && typeof data === 'object' && 'error' in data && typeof data.error === 'string' ? data.error : 'Некорректный ответ сервера при загрузке';
+      return fail(message);
+    }
+    const d = data as Record<string, unknown>;
+    if (d.ok !== true) return fail(typeof d.error === 'string' ? d.error : 'Ошибка загрузки');
+    return { ok: true, batchId: Number(d.batchId) || 0, inserted: Number(d.inserted) || 0,
+      previousDeleted: Number(d.previousDeleted) || 0, message: typeof d.message === 'string' ? d.message : 'Сохранено' };
+  } catch (err) {
+    return fail('Ошибка загрузки: ' + (err instanceof Error ? err.message : String(err)));
+  }
+  /*
   const available = await isApiAvailable();
   if (!available) {
     return {
@@ -349,6 +395,17 @@ export async function uploadProjects(
       error: err instanceof Error ? err.message : String(err),
     };
   }
+  */
+}
+
+function validProjectPayload(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const p = value as Record<string, unknown>;
+  if (!Number.isSafeInteger(Number(p.id)) || Number(p.id) <= 0 || !Number.isSafeInteger(Number(p.rmId)) || Number(p.rmId) <= 0 || typeof p.link !== 'string' || !new RegExp(`/issues/${Number(p.rmId)}(?:[?#]|/$|$)`).test(p.link)) return false;
+  const strings = ['name', 'topic', 'department', 'startDate', 'endDate', 'effects', 'effectType', 'mingos', 'nonMaterialEffect', 'rmStatus', 'dbStatus', 'dbLeader', 'dbResponsible', 'reductionDate', 'createdDate', 'updatedDate', 'aiVerdict', 'aiReasoning'];
+  const numbers = ['effectAmount', 'laborRelease', 'reductionPlan', 'costFOT', 'costDirect', 'costInfra', 'costTotal', 'economicEffect', 'delta', 'laborClaimed', 'reductionActual', 'releaseOther'];
+  return strings.every(key => key in p && (typeof p[key] === 'string' || p[key] === null)) &&
+    numbers.every(key => (typeof p[key] === 'number' || (typeof p[key] === 'string' && (p[key] as string).trim() !== '')) && Number.isFinite(Number(p[key])));
 }
 
 /**
@@ -358,11 +415,12 @@ export async function fetchProjects(): Promise<ProjectsResult> {
   const available = await isApiAvailable();
   if (!available) {
     return {
-      ok: true,
+      ok: false,
       projects: [],
       aiData: {} as AIAnalysisMap,
       count: 0,
       latestBatch: null,
+      error: 'API недоступно',
     };
   }
 
@@ -376,13 +434,14 @@ export async function fetchProjects(): Promise<ProjectsResult> {
     clearTimeout(timeout);
 
     const data = await safeJsonParse(response);
-    if (data === null) {
+    if (data === null || !response.ok) {
       return {
-        ok: true,
+        ok: false,
         projects: [],
         aiData: {} as AIAnalysisMap,
         count: 0,
         latestBatch: null,
+        error: 'Некорректный ответ сервера',
       };
     }
 
@@ -398,12 +457,18 @@ export async function fetchProjects(): Promise<ProjectsResult> {
       };
     }
 
+    const validAi = (ai: unknown) => ai === undefined || (Array.isArray(ai) ? ai.length === 0 : !!ai && typeof ai === 'object' &&
+      Object.entries(ai).every(([id, analysis]) => /^[1-9]\d*$/.test(id) && !!analysis && typeof analysis === 'object' && !Array.isArray(analysis) && Object.values(analysis).every(value => typeof value === 'string')));
+    if (!Array.isArray(d.projects) || !d.projects.every(validProjectPayload) || !Number.isSafeInteger(d.count) || d.count !== d.projects.length ||
+        new Set(d.projects.map((p: ApiProject) => Number(p.rmId))).size !== d.projects.length || !validAi(d.aiData)) {
+      return { ok: false, projects: [], aiData: {}, count: 0, latestBatch: null, error: 'Некорректный ответ сервера' };
+    }
     return {
       ok: true,
-      projects: (d.projects as ApiProject[]) || [],
+      projects: d.projects as ApiProject[],
       aiData: (d.aiData as AIAnalysisMap) || {},
-      count: Number(d.count) || 0,
-      latestBatch: d.latestBatch as ProjectsResult['latestBatch'],
+      count: d.count as number,
+      latestBatch: (d.latestBatch ?? null) as ProjectsResult['latestBatch'],
     };
   } catch {
     return {
@@ -457,5 +522,7 @@ export function apiProjectToFrontend(
     aiVerdict: apiProject.aiVerdict || 'Нет данных',
     aiReasoning: apiProject.aiReasoning || '',
     aiAnalysis: apiProject.aiAnalysis,
+    tags: apiProject.tags,
+    _raw: apiProject._raw,
   };
 }

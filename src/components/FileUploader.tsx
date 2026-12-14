@@ -331,7 +331,7 @@ export function FileUploader({
       const result = await validateSingleFile(file, type);
 
       if (result.ok && result.valid) {
-        setState({ file, status: 'valid', message: '✓ Структура OK' });
+        setState({ file, status: 'valid', message: result.message || '✓ Структура OK' });
       } else {
         setState({
           file,
@@ -400,7 +400,7 @@ export function FileUploader({
             Данные загружены: {fileNames.rm} + {fileNames.db}{fileNames.ai ? ' + ' + fileNames.ai : ''}
           </div>
           <div className="text-[0.75rem] text-[#718096]">
-            {onSaveToDatabase ? 'Данные сохранены в БД' : 'Сохраните в базу данных для общего доступа'}
+            Данные отображаются на дашборде
           </div>
         </div>
         <div className="flex items-center gap-2 flex-shrink-0">
@@ -477,6 +477,7 @@ export function FileUploader({
           </div>
         </div>
 
+        <div role="note" className="mb-3 rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-800">Импорт возможен только после подтверждения сервером safe-v1 и сохранения тегов. Отдельная загрузка ИИ заблокирована: безопасный отдельный endpoint недоступен. ИИ можно импортировать вместе с РМ и ДБ.</div>
         {/* Drop zones */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           <FileDropZone
@@ -552,7 +553,7 @@ export function FileUploader({
               }`}>
                 <ShieldCheck className={`w-4 h-4 flex-shrink-0 ${theme === 'dark' ? 'text-emerald-400' : 'text-green-600'}`} />
                 <span className={`text-[0.8rem] ${theme === 'dark' ? 'text-slate-200' : 'text-green-700'}`}>
-                  Оба файла прошли проверку. Можно обновить дашборд{onSaveToDatabase ? ' и сохранить в БД' : ''}.
+                  Структура файлов РМ и ДБ проверена. Совпадения ID будут проверены при обновлении.
                 </span>
               </div>
             </motion.div>

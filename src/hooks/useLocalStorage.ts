@@ -7,7 +7,8 @@ const FILENAME_KEY = 'dashboard_filename';
 export function getStoredProjects(): Project[] | null {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? JSON.parse(raw) : null;
+    const projects = raw ? JSON.parse(raw) : null;
+    return Array.isArray(projects) && projects.length > 0 ? projects : null;
   } catch {
     return null;
   }

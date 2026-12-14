@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS projects (
   updated_date     VARCHAR(50) DEFAULT '' COMMENT 'Дата последнего изменения (столбец O)',
   ai_verdict       VARCHAR(100) DEFAULT 'Нет данных' COMMENT 'рекомендован/не рекомендован/Нет данных',
   ai_reasoning     TEXT COMMENT 'AI analysis reasoning text',
+  tags             TEXT NULL,
   is_deleted       TINYINT(1) DEFAULT 0,
   deleted_at       DATETIME NULL,
   updated_at       DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,

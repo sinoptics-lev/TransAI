@@ -15,7 +15,7 @@ try {
             effect_type AS effectType, effect_amount AS effectAmount,
             labor_release AS laborRelease, reduction_plan AS reductionPlan, mingos,
             cost_fot AS costFOT, cost_direct AS costDirect, cost_infra AS costInfra, cost_total AS costTotal,
-            economic_effect AS economicEffect, delta, non_material_effect AS nonMaterialEffect,
+            economic_effect AS economicEffect, delta, non_material_effect AS nonMaterialEffect, tags,
             rm_status AS rmStatus, db_status AS dbStatus, db_leader AS dbLeader, db_responsible AS dbResponsible,
             labor_claimed AS laborClaimed, reduction_actual AS reductionActual, release_other AS releaseOther,
             reduction_date AS reductionDate, ai_verdict AS aiVerdict, ai_reasoning AS aiReasoning,

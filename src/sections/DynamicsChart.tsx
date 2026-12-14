@@ -30,17 +30,15 @@ const RU_MONTHS_SHORT = [
 const QUARTER_NAMES = ['I', 'II', 'III', 'IV'];
 
 // Parse RU format date "DD.MM.YYYY" to Date object
-function parseRUDate(str: string | undefined): Date | null {
+export function parseRUDate(str: string | undefined): Date | null {
   if (!str) return null;
-  const parts = str.split('.');
-  if (parts.length === 3) {
-    const day = parseInt(parts[0], 10);
-    const month = parseInt(parts[1], 10) - 1; // 0-based
-    const year = parseInt(parts[2], 10);
+  const match = str.match(/^(\d{2})\.(\d{2})\.(\d{4})(?:\s|T|$)/);
+  if (match) {
+    const day = Number(match[1]);
+    const month = Number(match[2]) - 1;
+    const year = Number(match[3]);
     const date = new Date(year, month, day);
-    if (!isNaN(date.getTime())) {
-      return date;
-    }
+    if (!isNaN(date.getTime())) return date;
   }
   return null;
 }

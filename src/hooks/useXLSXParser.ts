@@ -22,9 +22,21 @@ function extractVerdictFromAI(analysis: AIAnalysis): string {
 }
 
 function safeFloat(val: unknown): number {
-  if (val === null || val === undefined || val === '') return 0;
-  const n = Number(String(val).replace(/\s/g, '').replace(',', '.'));
-  return isNaN(n) ? 0 : n;
+  if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return 0;
+  const text = String(val).replace(/\s/g, '').replace(',', '.');
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(text)) throw new Error(`Недопустимое числовое значение: ${String(val)}`);
+  const n = Number(text);
+  if (!Number.isFinite(n)) throw new Error(`Недопустимое числовое значение: ${String(val)}`);
+  return n;
+}
+
+function releaseTotal(value: unknown, column: string, row: number): number {
+  const n = safeFloat(value);
+  // projects.labor_claimed/labor_release are DECIMAL(12,2); reject lossy input.
+  if (Math.abs(n) >= 1e10 || Math.abs(n * 100 - Math.round(n * 100)) > 1e-7) {
+    throw new Error(`Недопустимая точность или диапазон числа ДБ ${column}, строка ${row}`);
+  }
+  return n;
 }
 
 function safeStr(val: unknown): string {
@@ -40,15 +52,17 @@ function parseDate(val: unknown): string {
     return fmtDate(val);
   }
   if (typeof val === 'number') {
-    const epoch = new Date(1899, 11, 30);
-    const d = new Date(epoch.getTime() + val * 86400000);
-    return fmtDate(d);
+    const d = new Date(Date.UTC(1899, 11, 30) + Math.round(val * 86400000));
+    const date = `${String(d.getUTCDate()).padStart(2, '0')}.${String(d.getUTCMonth() + 1).padStart(2, '0')}.${d.getUTCFullYear()}`;
+    const millis = d.getUTCMilliseconds() ? `.${String(d.getUTCMilliseconds()).padStart(3, '0')}` : '';
+    const time = val % 1 !== 0 ? ` ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}:${String(d.getUTCSeconds()).padStart(2, '0')}${millis}` : '';
+    return date + time;
   }
   const s = String(val).trim();
-  const iso = s.match(/^(\d{4})[-.](\d{2})[-.](\d{2})/);
-  if (iso) return `${iso[3]}.${iso[2]}.${iso[1]}`;
-  const ru = s.match(/^(\d{2})\.(\d{2})\.(\d{4})/);
-  if (ru) return `${ru[1]}.${ru[2]}.${ru[3]}`;
+  const iso = s.match(/^(\d{4})[-.](\d{2})[-.](\d{2})(.*)$/);
+  if (iso) return `${iso[3]}.${iso[2]}.${iso[1]}${iso[4]}`;
+  const ru = s.match(/^(\d{2})\.(\d{2})\.(\d{4})(.*)$/);
+  if (ru) return s;
   return s;
 }
 
@@ -65,10 +79,24 @@ interface DBRecord {
 
 function findColIdx(headers: string[], ...names: string[]): number {
   for (const name of names) {
-    const idx = headers.findIndex(h => h.toLowerCase().includes(name.toLowerCase()));
-    if (idx >= 0) return idx;
+    const matches = headers.map((h, idx) => ({ h, idx })).filter(({h}) => h.toLowerCase().includes(name.toLowerCase()));
+    if (matches.length > 1) throw new Error(`Неоднозначный заголовок: ${name}`);
+    if (matches.length === 1) return matches[0].idx;
   }
   return -1;
+}
+
+function sourceId(value: unknown, source: string, row: number): number {
+  const text = String(value ?? '').trim();
+  const id = /^\d+$/.test(text) ? Number(text) : NaN;
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Error(`Недопустимый ID в файле ${source}, строка ${row}`);
+  return id;
+}
+
+function idColumn(headers: string[], index: number, source: string, aliases: string[]): number {
+  const matches = headers.map((header, i) => aliases.includes(header.trim().toLowerCase()) ? i : -1).filter(i => i >= 0);
+  if (matches.length !== 1 || matches[0] !== index) throw new Error(`Неверный или неоднозначный заголовок ID в файле ${source} (ожидается столбец ${index === 1 ? 'B' : 'N'})`);
+  return index;
 }
 
 function parseRMFile(file: File): Promise<{ records: Project[]; headers: (string | number)[] }> {
@@ -85,8 +113,8 @@ function parseRMFile(file: File): Promise<{ records: Project[]; headers: (string
         const headers = rows[0].map(h => (h === undefined || h === null ? '' : String(h).trim()));
 
         const colIdx = {
-          id: findColIdx(headers, '#', '№', 'id'),
-          name: findColIdx(headers, 'Проект'),
+          id: idColumn(headers, 1, 'РМ', ['#', '№', 'id']),
+          name: findColIdx(headers.map(h => h.toLowerCase() === 'цио проекта' ? '' : h), 'Проект'),
           tracker: findColIdx(headers, 'Трекер'),
           status: findColIdx(headers, 'Статус'),
           startDate: findColIdx(headers, 'Дата начала'),
@@ -103,25 +131,27 @@ function parseRMFile(file: File): Promise<{ records: Project[]; headers: (string
           mingos: findColIdx(headers, 'Мингос', 'Реализовано Мингос'),
           effectType: findColIdx(headers, 'Тип эффекта'),
           effectAmount: findColIdx(headers, 'Сумма эффекта'),
-          createdDate: findColIdx(headers, 'Дата создания', 'дата создания', 'created', 'Create', 'create'),
-          updatedDate: findColIdx(headers, 'Дата изменения', 'дата изменения', 'updated', 'Update', 'update'),
+          createdDate: findColIdx(headers, 'Дата создания', 'Создано', 'created'),
+          updatedDate: findColIdx(headers, 'Дата изменения', 'Обновлено', 'updated'),
         };
 
         console.log('[XLSX] Date columns — createdDate idx:', colIdx.createdDate, 'updatedDate idx:', colIdx.updatedDate);
         console.log('[XLSX] Headers:', headers.slice(0, 20));
 
         const projects: Project[] = [];
+        const seenIds = new Set<number>();
         let idx = 1;
 
         for (let i = 1; i < rows.length; i++) {
           const row = rows[i];
-          if (!row || row.length < 3) continue;
+          if (!row || row.every(cell => cell === '' || cell == null)) continue;
 
-          const id = colIdx.id >= 0 ? safeFloat(row[colIdx.id]) : i;
-          if (id <= 0) continue;
+          const id = sourceId(row[colIdx.id], 'РМ', i + 1);
+          if (seenIds.has(id)) throw new Error(`Дубликат ID ${id} в файле РМ, строка ${i + 1}`);
+          seenIds.add(id);
 
           const name = colIdx.name >= 0 ? safeStr(row[colIdx.name]) : '';
-          if (!name) continue;
+          if (!name) throw new Error(`Не найдено название проекта в файле РМ, строка ${i + 1}`);
 
           const effectsText = colIdx.effects >= 0 ? safeStr(row[colIdx.effects]) : '';
           const mingosRaw = colIdx.mingos >= 0 ? safeStr(row[colIdx.mingos]).toLowerCase() : '';
@@ -173,10 +203,10 @@ function parseRMFile(file: File): Promise<{ records: Project[]; headers: (string
             costInfra: Math.round(infraRaw * 10) / 10,
             costTotal: Math.round(costTotal * 10) / 10,
             economicEffect: 0, delta: 0,
-            nonMaterialEffect: '',
+
             rmStatus: colIdx.status >= 0 ? safeStr(row[colIdx.status]) : '',
-            createdDate: row[13] !== undefined && row[13] !== null && row[13] !== '' ? parseDate(row[13]) : (colIdx.createdDate >= 0 ? parseDate(row[colIdx.createdDate]) : ''),
-            updatedDate: row[14] !== undefined && row[14] !== null && row[14] !== '' ? parseDate(row[14]) : (colIdx.updatedDate >= 0 ? parseDate(row[colIdx.updatedDate]) : ''),
+            createdDate: colIdx.createdDate >= 0 ? parseDate(row[colIdx.createdDate]) : '',
+            updatedDate: colIdx.updatedDate >= 0 ? parseDate(row[colIdx.updatedDate]) : '',
             _raw: raw,
           });
         }
@@ -199,20 +229,41 @@ function parseDBFile(file: File): Promise<Record<number, DBRecord>> {
         const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '' }) as unknown[][];
         if (rows.length === 0) { resolve({}); return; }
 
-        const c = { number:0, claimed:2, laborRelease:3, reductionPlan:4, reductionActual:5, deadline:6, totalCost:7, status:8, responsible:9, department:10, linkId:11, leader:12, reductionDate:13, releaseOther:14 };
+        const headers = rows[0].map(h => safeStr(h));
+        const field = (...names: string[]) => {
+          const matches = headers.map((header, index) => ({ header: header.toLowerCase(), index }))
+            .filter(({ header, index }) => index !== 13 && names.some(name => header.includes(name.toLowerCase())));
+          if (matches.length > 1) throw new Error(`Неоднозначный заголовок ДБ: ${names[0]}`);
+          return matches[0]?.index ?? -1;
+        };
+        const overall = (index: number, name: string) => {
+          const expected = name.toLowerCase();
+          const matches = headers.map((header, i) => header.toLowerCase() === expected ? i : -1).filter(i => i >= 0);
+          if (matches.length !== 1 || matches[0] !== index) throw new Error(`Неоднозначный или неверный заголовок ДБ: ${name} (ожидается столбец ${index === 2 ? 'C' : 'D'})`);
+          return index;
+        };
+        const c = {
+          number: field('Порядковый номер'), claimed: overall(2, 'Заявлено к высвобождению всего'),
+          laborRelease: overall(3, 'Факт высвобождения трудозатрат всего'), reductionPlan: field('сокращение план'),
+          reductionActual: field('сокращение факт'), deadline: field('Срок реализации'),
+          totalCost: field('Затраты'), status: field('Статус'), responsible: field('Ответственный'),
+          department: field('Ведомство'), linkId: idColumn(headers, 13, 'ДБ', ['id задачи', 'id проекта', 'id', '#', '№']), leader: field('Руководство'),
+          reductionDate: field('Дата сокращения'), releaseOther: field('Высвобождение прочее', 'Высвобождение Иные ЦИО'),
+        };
+        const missing = Object.entries(c).filter(([name, index]) => name !== 'linkId' && index < 0).map(([name]) => name);
+        if (missing.length) throw new Error(`Не распознаны обязательные колонки ДБ: ${missing.join(', ')}`);
         const result: Record<number, DBRecord> = {};
 
         for (let i = 1; i < rows.length; i++) {
           const row = rows[i];
-          if (!row || row.length < 3) continue;
-          const dbId = c.linkId >= 0 ? safeFloat(row[c.linkId]) : 0;
-          if (dbId <= 0) continue;
-          const idInt = Math.round(dbId);
+          if (!row || row.every(cell => cell === '' || cell == null)) continue;
+          const idInt = sourceId(row[c.linkId], 'ДБ', i + 1);
+          if (result[idInt]) throw new Error(`Дубликат ID ${idInt} в файле ДБ, строка ${i + 1}`);
           result[idInt] = {
             dbNumber: c.number >= 0 ? safeFloat(row[c.number]) : 0,
             dbLeader: c.leader >= 0 ? safeStr(row[c.leader]) : '',
-            laborClaimed: c.claimed >= 0 ? safeFloat(row[c.claimed]) : 0,
-            laborRelease: c.laborRelease >= 0 ? safeFloat(row[c.laborRelease]) : 0,
+            laborClaimed: releaseTotal(row[c.claimed], 'C', i + 1),
+            laborRelease: releaseTotal(row[c.laborRelease], 'D', i + 1),
             reductionPlan: c.reductionPlan >= 0 ? safeFloat(row[c.reductionPlan]) : 0,
             reductionActual: c.reductionActual >= 0 ? safeFloat(row[c.reductionActual]) : 0,
             dbStatus: c.status >= 0 ? safeStr(row[c.status]) : '',
@@ -250,13 +301,15 @@ export function parseAIFile(file: File): Promise<AIRecordMap> {
           colNames[c] = headers[c] || `Колонка ${c + 1}`;
         }
 
+        if (idIdx < 0) throw new Error('Не распознана колонка ID в файле ИИ');
         const result: AIRecordMap = {};
+        const seenIds = new Set<number>();
         for (let i = 1; i < rows.length; i++) {
           const row = rows[i];
-          if (!row || row.length < 2) continue;
-          const rawId = idIdx >= 0 ? safeFloat(row[idIdx]) : 0;
-          if (rawId <= 0) continue;
-          const idInt = Math.round(rawId);
+          if (!row || row.every(cell => cell === '' || cell == null)) continue;
+          const idInt = sourceId(row[idIdx], 'ИИ', i + 1);
+          if (seenIds.has(idInt)) throw new Error(`Дубликат ID ${idInt} в файле ИИ, строка ${i + 1}`);
+          seenIds.add(idInt);
           const analysis: AIAnalysis = {};
           for (let c = 0; c < headers.length; c++) {
             if (c === idIdx) continue;
@@ -310,7 +363,7 @@ export async function parseTwoXLSX(rmFile: File, dbFile: File, aiFile?: File): P
 
         return {
           ...rm, id: idx + 1,
-          laborRelease: Math.round(laborClaimed * 10) / 10,
+          laborRelease: db.laborRelease,
           reductionPlan: Math.round(reductionPlan * 10) / 10,
           costTotal: Math.round(totalCost * 10) / 10,
           economicEffect: Math.round(economicEffect * 10) / 10,
@@ -318,7 +371,7 @@ export async function parseTwoXLSX(rmFile: File, dbFile: File, aiFile?: File): P
           department: db.department || rm.department,
           endDate: db.deadline || rm.endDate,
           dbStatus: db.dbStatus, dbLeader: db.dbLeader, dbResponsible: db.dbResponsible,
-          laborClaimed: Math.round(laborClaimed * 10) / 10,
+          laborClaimed,
           reductionActual: Math.round(db.reductionActual * 10) / 10,
           releaseOther: Math.round(db.releaseOther * 10) / 10,
           reductionDate: db.reductionDate,
@@ -326,9 +379,86 @@ export async function parseTwoXLSX(rmFile: File, dbFile: File, aiFile?: File): P
         };
       });
 
-    return { projects, error: null, rmHeaders: rmResult.headers, aiData };
+    if (projects.length === 0) return { projects: [], error: 'Не найдено совпадений ID проектов в файлах РМ и ДБ. Данные дашборда не изменены.', aiData: {} };
+    const acceptedAI: AIRecordMap = {};
+    for (const project of projects) {
+      const id = Number(project.link.match(/\/issues\/(\d+)/)?.[1]);
+      if (aiData[id]) acceptedAI[id] = aiData[id];
+    }
+    return { projects, error: null, rmHeaders: rmResult.headers, aiData: acceptedAI };
   } catch (err) {
     return { projects: [], error: `Ошибка: ${err instanceof Error ? err.message : String(err)}`, aiData: {} };
+  }
+}
+
+export async function validateLocalWorkbook(file: File, type: 'rm' | 'db' | 'ai'): Promise<{ ok: boolean; valid: boolean; headers: string[]; missing: string[]; message: string }> {
+  try {
+    if (type === 'rm') {
+      const parsed = await parseRMFile(file);
+      if (!parsed.records.length) throw new Error('Файл РМ не содержит данных');
+      const missing = missingRMColumns(parsed.headers);
+      if (missing.length) throw new Error(`Не распознаны обязательные колонки РМ: ${missing.join(', ')}`);
+      return { ok: true, valid: true, headers: parsed.headers.map(String), missing: [], message: '✓ Структура и данные проверены локально' };
+    }
+    const parsed = type === 'db' ? await parseDBFile(file) : await parseAIFile(file);
+    if (!Object.keys(parsed).length) throw new Error('Файл не содержит данных');
+    return { ok: true, valid: true, headers: [], missing: [], message: '✓ Структура и данные проверены локально' };
+  } catch (error) {
+    return { ok: false, valid: false, headers: [], missing: [], message: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+function missingRMColumns(rawHeaders: (string | number)[]): string[] {
+  const headers = rawHeaders.map(h => String(h).toLowerCase());
+  const required = ['Проект', 'Тема', 'ЦИО', 'Статус', 'Дата начала', 'Срок', 'Эффекты', 'ФОТ', 'Мингос'];
+  const missing = required.filter(name => !headers.some(h => h.includes(name.toLowerCase())));
+  if (findColIdx(headers, 'Дата создания', 'Создано', 'created') < 0) missing.push('Дата создания');
+  if (findColIdx(headers, 'Дата изменения', 'Обновлено', 'updated') < 0) missing.push('Дата изменения');
+  if (!headers.some(h => h.includes('инфра') || h.includes('цод'))) missing.push('Инфра');
+  if (!headers.some(h => h.includes('прямые'))) missing.push('Прямые затраты');
+  return missing;
+}
+
+export async function synchronizeImport(
+  rmFile: File, dbFile: File, aiFile: File | undefined,
+  actions: {
+    upload: (projects: Project[], aiData: AIRecordMap) => Promise<{ ok: boolean; message: string }>;
+    read: () => Promise<Project[]>;
+    apply: (projects: Project[], headers: (string | number)[]) => void;
+  },
+): Promise<{ error?: string; message?: string }> {
+  const result = await parseTwoXLSX(rmFile, dbFile, aiFile);
+  if (result.error || !result.projects.length) return { error: result.error || 'Нет проектов для импорта' };
+  const missing = missingRMColumns(result.rmHeaders || []);
+  if (missing.length) return { error: `Не распознаны обязательные колонки РМ: ${missing.join(', ')}` };
+  try {
+    const saved = await actions.upload(result.projects, result.aiData);
+    if (!saved.ok) {
+      try {
+        const current = await actions.read();
+        return { error: `${saved.message}. Текущий серверный набор: ${current.length} проектов; результат записи не подтверждён. Проверьте данные сервера перед повтором.` };
+      } catch {
+        return { error: `${saved.message}. Серверный набор недоступен; результат записи неизвестен. Проверьте данные сервера перед повтором.` };
+      }
+    }
+    const confirmed = await actions.read();
+    const ids = (projects: Project[]) => projects.map(p => p.link.match(/\/issues\/(\d+)/)?.[1] ?? '').sort();
+    if (confirmed.length !== result.projects.length || JSON.stringify(ids(confirmed)) !== JSON.stringify(ids(result.projects))) {
+      return { error: 'Серверный набор не совпадает с загруженным. Проверьте данные сервера перед повтором.' };
+    }
+    const importedById = new Map(result.projects.map(p => [p.link.match(/\/issues\/(\d+)/)?.[1], p]));
+    const comparable: (keyof Project)[] = ['name', 'topic', 'department', 'startDate', 'endDate', 'effects', 'effectType', 'effectAmount', 'laborRelease', 'reductionPlan', 'mingos', 'costFOT', 'costDirect', 'costInfra', 'costTotal', 'economicEffect', 'delta', 'nonMaterialEffect', 'rmStatus', 'dbStatus', 'dbLeader', 'dbResponsible', 'laborClaimed', 'reductionActual', 'releaseOther', 'reductionDate', 'createdDate', 'updatedDate'];
+    const same = confirmed.every(p => {
+      const original = importedById.get(p.link.match(/\/issues\/(\d+)/)?.[1]);
+      return original && comparable.every(key => original[key] == null || original[key] === (p[key] ?? '')) &&
+        (!original.aiAnalysis || Object.entries(original.aiAnalysis).every(([key, value]) => p.aiAnalysis?.[key] === value)) &&
+        (original.tags === undefined || original.tags === p.tags);
+    });
+    if (!same) return { error: 'Серверный набор не совпадает с загруженным по значениям. Проверьте данные сервера перед повтором.' };
+    actions.apply(confirmed.map(p => ({ ...p, _raw: importedById.get(p.link.match(/\/issues\/(\d+)/)?.[1])?._raw })), result.rmHeaders || []);
+    return { message: saved.message };
+  } catch (err) {
+    return { error: `Не удалось подтвердить сохранение: ${err instanceof Error ? err.message : String(err)}. Проверьте данные сервера перед повтором.` };
   }
 }
 

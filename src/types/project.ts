@@ -18,7 +18,7 @@ export interface Project {
   costTotal: number;
   economicEffect: number;
   delta: number;
-  nonMaterialEffect: string;
+  nonMaterialEffect?: string;
   /** Raw row data from source XLSX for exact re-export */
   _raw?: (string | number)[];
   /** Status from RM */
