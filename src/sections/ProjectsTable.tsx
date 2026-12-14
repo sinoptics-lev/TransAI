@@ -271,7 +271,7 @@ export function ProjectsTable({ projects }: Props) {
               <div className="flex gap-1 mb-6 bg-slate-100/80 dark:bg-slate-800/60 rounded-xl p-1 border border-slate-200/40 dark:border-none">
                 <button
                   onClick={() => setModalTab('main')}
-                  className={`flex-1 px-3 py-2.5 rounded-lg text-[0.8rem] font-bold border-none cursor-pointer transition-all duration-200 ${
+                  className={`flex-1 min-w-0 px-1 sm:px-3 py-2.5 rounded-lg text-[0.7rem] sm:text-[0.8rem] font-bold border-none cursor-pointer transition-all duration-200 ${
                     modalTab === 'main' 
                       ? 'bg-white dark:bg-slate-700/80 text-slate-900 dark:text-white shadow-sm' 
                       : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
@@ -281,7 +281,7 @@ export function ProjectsTable({ projects }: Props) {
                 </button>
                 <button
                   onClick={() => setModalTab('ai')}
-                  className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg text-[0.8rem] font-bold border-none cursor-pointer transition-all duration-200 ${
+                  className={`flex-1 min-w-0 flex items-center justify-center gap-1.5 px-1 sm:px-3 py-2.5 rounded-lg text-[0.7rem] sm:text-[0.8rem] font-bold border-none cursor-pointer transition-all duration-200 ${
                     modalTab === 'ai' 
                       ? 'bg-white dark:bg-slate-700/80 text-[#ff4949] dark:text-[#a78bfa] shadow-sm' 
                       : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-[#ff4949] dark:hover:text-[#a78bfa]'
@@ -292,7 +292,7 @@ export function ProjectsTable({ projects }: Props) {
                 </button>
                 <button
                   onClick={() => setModalTab('reasoning')}
-                  className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg text-[0.8rem] font-bold border-none cursor-pointer transition-all duration-200 ${
+                  className={`flex-1 min-w-0 flex items-center justify-center gap-1.5 px-1 sm:px-3 py-2.5 rounded-lg text-[0.7rem] sm:text-[0.8rem] font-bold border-none cursor-pointer transition-all duration-200 ${
                     modalTab === 'reasoning' 
                       ? 'bg-white dark:bg-slate-700/80 text-[#0891b2] dark:text-[#22d3ee] shadow-sm' 
                       : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-[#0891b2] dark:hover:text-[#22d3ee]'
@@ -364,12 +364,18 @@ export function ProjectsTable({ projects }: Props) {
                       </div>
                     )}
 
-                    <div className="pt-1.5">
-                      <div className="text-[0.72rem] uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5 font-extrabold">Категория эффективности</div>
-                      {(() => { 
-                        const badge = getEfficiencyBadge(modalProject.delta); 
-                        return <span className={`inline-block px-3 py-1 rounded-full text-[0.75rem] font-bold border ${badge.color}`}>{badge.label}</span>; 
-                      })()}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-y-4 gap-x-6 pt-1.5">
+                      <div>
+                        <div className="text-[0.72rem] uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5 font-extrabold">Категория эффективности</div>
+                        {(() => {
+                          const badge = getEfficiencyBadge(modalProject.delta);
+                          return <span className={`inline-block px-3 py-1 rounded-full text-[0.75rem] font-bold border ${badge.color}`}>{badge.label}</span>;
+                        })()}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-[0.72rem] uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5 font-extrabold">Статус проекта</div>
+                        <div className="text-[0.95rem] font-bold text-slate-800 dark:text-slate-100 break-words [overflow-wrap:anywhere]">{modalProject.dbStatus?.trim() ? modalProject.dbStatus : 'Не указан'}</div>
+                      </div>
                     </div>
                   </div>
 

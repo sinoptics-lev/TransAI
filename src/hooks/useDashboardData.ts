@@ -172,6 +172,7 @@ export function computeEfficiencyData(projects: Project[]): EfficiencyData {
 
   const sortedByDelta = [...projects].sort((a, b) => b.delta - a.delta);
   const topProfitable = sortedByDelta.slice(0, 5).map(p => ({
+    id: p.id,
     name: p.name,
     dept: p.department,
     delta: p.delta,
@@ -179,6 +180,7 @@ export function computeEfficiencyData(projects: Project[]): EfficiencyData {
     labor: p.laborRelease,
   }));
   const topLoss = sortedByDelta.slice(-5).reverse().map(p => ({
+    id: p.id,
     name: p.name,
     dept: p.department,
     delta: p.delta,

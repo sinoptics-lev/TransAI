@@ -106,6 +106,7 @@ export interface EfficiencyCategory {
 }
 
 export interface EfficiencyProject {
+  id: Project['id'];
   name: string;
   dept: string;
   delta: number;
