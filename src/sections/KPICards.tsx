@@ -72,7 +72,7 @@ export function KPICards({ data }: Props) {
       {cards.map((card, i) => (
         <motion.div
           key={card.label}
-          className="bg-white rounded-xl p-5 shadow-sm transition-transform duration-200 hover:-translate-y-0.5 cursor-default relative border border-slate-100 dark:border-slate-800/40"
+          className="row-span-3 grid grid-rows-subgrid gap-0 bg-white rounded-xl p-5 shadow-sm transition-transform duration-200 hover:-translate-y-0.5 cursor-default relative border border-slate-100 dark:border-slate-800/40"
           initial={{ opacity: 0, scale: 0.95 }}
           animate={{ opacity: 1, scale: 1 }}
           transition={{ duration: 0.4, delay: 0.5 + i * 0.1 }}
@@ -85,7 +85,7 @@ export function KPICards({ data }: Props) {
             style={{ backgroundColor: card.borderColor }}
           />
 
-          <div className="text-[0.75rem] uppercase tracking-wider contrast-text-muted mb-1.5 font-bold">
+          <div className="text-[0.75rem] uppercase tracking-wider contrast-text-muted mb-1.5 font-bold [overflow-wrap:anywhere]">
             {card.label}
           </div>
           <div className="text-[1.6rem] font-extrabold contrast-heading leading-tight">
