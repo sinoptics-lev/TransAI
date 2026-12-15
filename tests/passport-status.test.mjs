@@ -38,11 +38,12 @@ test('project passport shows database status', async t => {
     socket.onmessage = event => { const m = JSON.parse(event.data); if (m.id && pending.has(m.id)) { const [resolve, reject] = pending.get(m.id); pending.delete(m.id); m.error ? reject(new Error(m.error.message)) : resolve(m.result); } };
     const cdp = (method, params = {}) => new Promise((resolve, reject) => { const key = ++id; pending.set(key, [resolve, reject]); socket.send(JSON.stringify({ id: key, method, params })); });
     const evaluate = async expression => { const result = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }); if (result.exceptionDetails) throw new Error(result.exceptionDetails.text); return result.result.value; };
-    const open = async (entry, status, width = 1000, reload = false) => {
+    const open = async (entry, status, width = 1000, reload = false, startDate = '') => {
       await cdp('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
-      await cdp('Page.navigate', { url: `http://127.0.0.1:${port}/tests/passport-status.html?entry=${entry}&status=${status}&reload=${reload ? 1 : 0}` });
+      const query = `?entry=${entry}&status=${status}&reload=${reload ? 1 : 0}&startDate=${encodeURIComponent(startDate)}`;
+      await cdp('Page.navigate', { url: `http://127.0.0.1:${port}/tests/passport-status.html${query}` });
       const selector = entry === 'table' ? 'tbody tr' : '.cursor-pointer.transition-all';
-      await waitFor(() => evaluate(`location.search === ${JSON.stringify(`?entry=${entry}&status=${status}&reload=${reload ? 1 : 0}`)} && document.readyState === 'complete' && !!document.querySelector(${JSON.stringify(selector)})`));
+      await waitFor(() => evaluate(`location.search === ${JSON.stringify(query)} && document.readyState === 'complete' && !!document.querySelector(${JSON.stringify(selector)})`));
       if (reload) {
         const before = await evaluate('document.body.dataset.fixtureReady');
         await cdp('Page.reload');
@@ -60,6 +61,19 @@ test('project passport shows database status', async t => {
       await waitFor(() => evaluate(`!!document.querySelector('.analytics-modal')`));
     };
     const statusText = async () => evaluate(`(() => { const modal = document.querySelector('.analytics-modal'); const label = [...modal.querySelectorAll('div')].find(el => el.textContent === 'Статус проекта'); return label?.nextElementSibling?.textContent ?? null; })()`);
+    for (const timezone of ['Pacific/Honolulu', 'Pacific/Kiritimati']) {
+      await cdp('Emulation.setTimezoneOverride', { timezoneId: timezone });
+      for (const entry of ['table', 'profit', 'loss']) {
+        for (const [value, expected] of [['46056', '03.02.2026'], ['46056.75', '03.02.2026'], ['60', '60'], ['2958466', '2958466'], ['2026-02-03T23:30:00Z', '03.02.2026'], ['2026-02-03garbage', '2026-02-03garbage'], ['2026', '2026'], ['04.02.2030', '04.02.2030'], ['', '—'], ['XLSX1900', '03.02.2026'], ['XLSX1904', '04.02.2030'], ['XLSX1904TEXT', '04.02.2030']]) {
+          await t.test(`${timezone} ${entry}: start date ${value || 'empty'} after snapshot reload`, async () => {
+            await open(entry, 'normal', 1000, true, value);
+            const text = await evaluate(`(() => { const modal = document.querySelector('.analytics-modal'); const label = [...modal.querySelectorAll('div')].find(el => el.textContent === 'Дата начала'); return label?.nextElementSibling?.textContent ?? null; })()`);
+            assert.equal(text, expected);
+          });
+        }
+      }
+    }
+    await cdp('Emulation.setTimezoneOverride', { timezoneId: '' });
     await t.test('project list displays DB status instead of RM status', async () => {
       await open('table', 'normal');
       assert.equal(await statusText(), 'В работе');

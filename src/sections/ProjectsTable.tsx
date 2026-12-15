@@ -2,7 +2,7 @@ import { useState, useMemo, useCallback, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Sparkles, Brain } from 'lucide-react';
-import { formatDate } from '@/lib/date';
+import { formatDate, formatStartDate } from '@/lib/date';
 import { AIAnalysisPanel } from '@/components/AIAnalysisPanel';
 import type { Project } from '@/types/project';
 
@@ -327,7 +327,7 @@ export function ProjectsTable({ projects }: Props) {
                       </div>
                       <div className="border-b border-slate-200/40 pb-2.5">
                         <div className="text-[0.72rem] uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1 font-extrabold">Дата начала</div>
-                        <div className="text-[0.9rem] font-semibold text-slate-700 dark:text-slate-300">{formatDate(modalProject.startDate)}</div>
+                        <div className="text-[0.9rem] font-semibold text-slate-700 dark:text-slate-300">{formatStartDate(modalProject.startDate)}</div>
                       </div>
                       <div className="border-b border-slate-200/40 pb-2.5">
                         <div className="text-[0.72rem] uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1 font-extrabold">Дата окончания</div>

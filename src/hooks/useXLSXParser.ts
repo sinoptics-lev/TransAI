@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import type { Project, AIAnalysis } from '@/types/project';
 import { parseEffects } from '@/lib/parseEffects';
+import { excelDate, excelDateText, formatStartDate, isExcelDateText } from '@/lib/date';
 
 interface ParseResult {
   projects: Project[];
@@ -95,8 +96,42 @@ function sourceId(value: unknown, source: string, row: number): number {
 
 function idColumn(headers: string[], index: number, source: string, aliases: string[]): number {
   const matches = headers.map((header, i) => aliases.includes(header.trim().toLowerCase()) ? i : -1).filter(i => i >= 0);
-  if (matches.length !== 1 || matches[0] !== index) throw new Error(`Неверный или неоднозначный заголовок ID в файле ${source} (ожидается столбец ${index === 1 ? 'B' : 'N'})`);
+  if (matches.length !== 1 || matches[0] !== index) throw new Error(`Неверный или неоднозначный заголовок ID в файле ${source} (ожидается столбец ${source === 'РМ' ? 'B' : 'N'})`);
   return index;
+}
+
+function typedXlsxDateCells(workbook: XLSX.WorkBook): Map<string, string> {
+  // SheetJS turns XML t=d into a 1900 serial unless cellDates is set, while
+  // cellDates also turns date-formatted numeric cells into Date objects.
+  // Inspect the first sheet's XML to distinguish the two without changing
+  // how any other column is parsed.
+  const files = (workbook as XLSX.WorkBook & { files?: Record<string, { content?: Uint8Array }> }).files;
+  if (!files?.['xl/workbook.xml']) return new Map(); // legacy XLS and XLSB do not use XML t=d
+  const text = (path: string) => {
+    const content = files[path]?.content;
+    if (!content) throw new Error(`Не удалось прочитать XLSX: ${path}`);
+    return new TextDecoder('utf-8').decode(content);
+  };
+  const xml = (path: string) => {
+    const doc = new DOMParser().parseFromString(text(path), 'application/xml');
+    if (doc.getElementsByTagName('parsererror').length) throw new Error(`Недопустимый XML XLSX: ${path}`);
+    return doc;
+  };
+  const workbookXml = xml('xl/workbook.xml');
+  const firstSheet = workbookXml.getElementsByTagNameNS('*', 'sheet')[0];
+  const relationId = firstSheet?.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id') ||
+    firstSheet?.getAttributeNS('http://purl.oclc.org/ooxml/officeDocument/relationships', 'id');
+  const relationships = xml('xl/_rels/workbook.xml.rels').getElementsByTagNameNS('*', 'Relationship');
+  const relation = Array.from(relationships).find(item => item.getAttribute('Id') === relationId);
+  const target = relation?.getAttribute('Target');
+  if (!target) throw new Error('Не удалось определить первый лист XLSX');
+  const path = new URL(target, 'https://xlsx.invalid/xl/workbook.xml').pathname.slice(1);
+  const cells = xml(path).getElementsByTagNameNS('*', 'c');
+  const dates = Array.from(cells).filter(cell => cell.getAttribute('t') === 'd');
+  // Without a cell reference its position depends on the worksheet structure
+  // and SheetJS's parsing rules. Do not apply the workbook epoch to a typed date.
+  if (dates.some(cell => !cell.getAttribute('r'))) throw new Error('Не удалось импортировать XLSX: типизированная дата без адреса ячейки. Пересохраните файл в Excel и повторите импорт.');
+  return new Map(dates.map(cell => [cell.getAttribute('r')!, cell.getElementsByTagNameNS('*', 'v')[0]?.textContent ?? '']));
 }
 
 function parseRMFile(file: File): Promise<{ records: Project[]; headers: (string | number)[] }> {
@@ -105,15 +140,18 @@ function parseRMFile(file: File): Promise<{ records: Project[]; headers: (string
     reader.onload = (e) => {
       try {
         const data = new Uint8Array(e.target?.result as ArrayBuffer);
-        const wb = XLSX.read(data, { type: 'array' });
+        const wb = XLSX.read(data, { type: 'array', bookFiles: true });
+        const typedDates = typedXlsxDateCells(wb);
         const sheet = wb.Sheets[wb.SheetNames[0]];
         const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' }) as unknown[][];
         if (rows.length === 0) { resolve({ records: [], headers: [] }); return; }
+        const origin = XLSX.utils.decode_range(sheet['!ref']!).s;
+        const date1904 = wb.Workbook?.WBProps?.date1904 === true;
 
         const headers = rows[0].map(h => (h === undefined || h === null ? '' : String(h).trim()));
 
         const colIdx = {
-          id: idColumn(headers, 1, 'РМ', ['#', '№', 'id']),
+          id: idColumn(headers, 1 - origin.c, 'РМ', ['#', '№', 'id']),
           name: findColIdx(headers.map(h => h.toLowerCase() === 'цио проекта' ? '' : h), 'Проект'),
           tracker: findColIdx(headers, 'Трекер'),
           status: findColIdx(headers, 'Статус'),
@@ -146,12 +184,31 @@ function parseRMFile(file: File): Promise<{ records: Project[]; headers: (string
           const row = rows[i];
           if (!row || row.every(cell => cell === '' || cell == null)) continue;
 
-          const id = sourceId(row[colIdx.id], 'РМ', i + 1);
-          if (seenIds.has(id)) throw new Error(`Дубликат ID ${id} в файле РМ, строка ${i + 1}`);
+          const rowNumber = origin.r + i + 1;
+          const id = sourceId(row[colIdx.id], 'РМ', rowNumber);
+          if (seenIds.has(id)) throw new Error(`Дубликат ID ${id} в файле РМ, строка ${rowNumber}`);
           seenIds.add(id);
 
           const name = colIdx.name >= 0 ? safeStr(row[colIdx.name]) : '';
-          if (!name) throw new Error(`Не найдено название проекта в файле РМ, строка ${i + 1}`);
+          if (!name) throw new Error(`Не найдено название проекта в файле РМ, строка ${rowNumber}`);
+
+          const startAddress = colIdx.startDate >= 0 ? XLSX.utils.encode_cell({ r: origin.r + i, c: origin.c + colIdx.startDate }) : '';
+          if (startAddress && sheet[startAddress]?.t === 'e') throw new Error(`Ошибка в ячейке дата начала ${sheet[startAddress].w || ''} в файле РМ, строка ${rowNumber}`);
+          const rawStartDate = colIdx.startDate >= 0 ? row[colIdx.startDate] : '';
+          let startDate = safeStr(rawStartDate);
+          if (typedDates.has(startAddress)) {
+            const literal = typedDates.get(startAddress)!;
+            startDate = formatStartDate(literal);
+            if (!/^\d{2}\.\d{2}\.\d{4}$/.test(startDate)) throw new Error(`Недопустимая дата начала ${literal} в файле РМ, строка ${rowNumber}`);
+          } else if (typeof rawStartDate === 'number') {
+            const converted = excelDate(rawStartDate, date1904);
+            if (converted === null) throw new Error(`Недопустимая дата начала ${rawStartDate} в файле РМ, строка ${rowNumber}`);
+            startDate = converted;
+          } else if (typeof rawStartDate === 'string' && isExcelDateText(rawStartDate)) {
+            const converted = excelDateText(rawStartDate, date1904);
+            if (converted === null) throw new Error(`Недопустимая дата начала ${rawStartDate} в файле РМ, строка ${rowNumber}`);
+            startDate = converted;
+          }
 
           const effectsText = colIdx.effects >= 0 ? safeStr(row[colIdx.effects]) : '';
           const mingosRaw = colIdx.mingos >= 0 ? safeStr(row[colIdx.mingos]).toLowerCase() : '';
@@ -173,6 +230,8 @@ function parseRMFile(file: File): Promise<{ records: Project[]; headers: (string
             return String(v);
           });
 
+          if (typedDates.has(startAddress) || (date1904 && (typeof rawStartDate === 'number' || (typeof rawStartDate === 'string' && excelDateText(rawStartDate, true) !== null)))) raw[colIdx.startDate] = startDate;
+
           const fotRaw = colIdx.fot >= 0 ? safeFloat(row[colIdx.fot]) : 0;
           const infraRaw = colIdx.infra >= 0 ? safeFloat(row[colIdx.infra]) : 0;
           const directRaw = colIdx.direct >= 0 ? safeFloat(row[colIdx.direct]) : 0;
@@ -191,7 +250,7 @@ function parseRMFile(file: File): Promise<{ records: Project[]; headers: (string
             name,
             topic: colIdx.topic >= 0 ? safeStr(row[colIdx.topic]) : '',
             department: colIdx.department >= 0 ? safeStr(row[colIdx.department]) : '',
-            startDate: colIdx.startDate >= 0 ? safeStr(row[colIdx.startDate]) : '',
+            startDate,
             endDate: colIdx.deadline >= 0 ? safeStr(row[colIdx.deadline]) : '',
             effects: effectsText,
             effectType,
@@ -207,11 +266,11 @@ function parseRMFile(file: File): Promise<{ records: Project[]; headers: (string
             rmStatus: colIdx.status >= 0 ? safeStr(row[colIdx.status]) : '',
             createdDate: colIdx.createdDate >= 0 ? parseDate(row[colIdx.createdDate]) : '',
             updatedDate: colIdx.updatedDate >= 0 ? parseDate(row[colIdx.updatedDate]) : '',
-            _raw: raw,
+            _raw: [...Array(origin.c).fill(''), ...raw],
           });
         }
 
-        resolve({ records: projects, headers });
+        resolve({ records: projects, headers: [...Array(origin.c).fill(''), ...headers] });
       } catch (err) { reject(err); }
     };
     reader.onerror = () => reject(new Error('Ошибка чтения файла РМ'));

@@ -1,3 +1,5 @@
+import { DOMParser } from '@xmldom/xmldom';
+(globalThis as any).DOMParser = DOMParser;
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -16,8 +18,9 @@ class MemoryReader {
   readAsArrayBuffer(file: File) { file.arrayBuffer().then(data => { this.result = data; this.onload?.({ target: this }); }).catch(() => this.onerror?.()); }
 }
 (globalThis as any).FileReader = MemoryReader;
-function workbook(rows: unknown[][]): File {
+function workbook(rows: unknown[][], date1904 = false): File {
   const wb = XLSX.utils.book_new();
+  wb.Workbook = { WBProps: { date1904 } };
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), 'Sheet1');
   return new File([XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' })], 'fixture.xlsx');
 }
@@ -76,7 +79,7 @@ function successResponse($data) { header('Content-Type: application/json'); echo
       if (init?.method === 'POST') wire = JSON.parse(String(init.body));
       return realFetch(target, init);
     };
-    const rm = workbook([['*','#','Проект','Трекер','ЦИО проекта','Тема','Статус','Дата начала','Срок завершения','Эффекты','ФОТ','ЦОД','Прямые','Мингос','Создано','Обновлено'], ['',42,'Updated','','Dept','Topic','','','','',0,0,0,'','','']]);
+    const rm = workbook([['*','#','Проект','Трекер','ЦИО проекта','Тема','Статус','Дата начала','Срок завершения','Эффекты','ФОТ','ЦОД','Прямые','Мингос','Создано','Обновлено'], ['',42,'Updated','','Dept','Topic','','46056','','',0,0,0,'','','']], true);
     const dbFile = workbook([['Порядковый номер','Проект','Заявлено к высвобождению всего','Факт высвобождения трудозатрат всего','сокращение план','сокращение факт','Срок реализации','Затраты','Статус','Ответственный','Ведомство','Руководство','Дата сокращения','ID задачи','Высвобождение прочее'], [1,'',7.23,6.78,0,0,'',0,'','','','','',42,0]]);
     let applied: any[] = [];
     const result = await synchronizeImport(rm, dbFile, undefined, {
@@ -92,6 +95,9 @@ function successResponse($data) { header('Content-Type: application/json'); echo
     const reloaded = await loadDashboardSnapshot(fetchProjects, null, async () => { throw new Error('unexpected fallback'); });
     assert.equal(reloaded.source, 'server');
     assert.equal(reloaded.projects[0].tags, 'keep', 'dashboard reload retains tags on the frontend');
+    assert.equal(wire.projects[0].startDate, '04.02.2030');
+    assert.equal(applied[0].startDate, '04.02.2030');
+    assert.equal(reloaded.projects[0].startDate, '04.02.2030');
     assert.equal(applied[0].name, 'Updated');
     assert.equal(applied[0].laborClaimed, 7.23);
     assert.equal(applied[0].laborRelease, 6.78);

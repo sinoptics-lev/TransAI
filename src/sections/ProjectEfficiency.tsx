@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { TrendingUp, TrendingDown, BarChart3, Target, Sparkles, Brain, ThumbsUp, ThumbsDown, AlertCircle, CheckCircle2, HelpCircle } from 'lucide-react';
 import { CollapsibleSection } from '@/components/CollapsibleSection';
 import { useTooltip } from '@/components/TooltipContext';
-import { formatDate } from '@/lib/date';
+import { formatDate, formatStartDate } from '@/lib/date';
 import { AIAnalysisPanel } from '@/components/AIAnalysisPanel';
 import type { EfficiencyData, EfficiencyCategory, Project } from '@/types/project';
 
@@ -574,7 +574,7 @@ export function ProjectEfficiency({ efficiencyData, allProjects, verdictFilter, 
                       </div>
                       <div className="border-b border-slate-200/40 pb-2.5">
                         <div className="text-[0.72rem] uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1 font-extrabold">Дата начала</div>
-                        <div className="text-[0.9rem] font-semibold text-slate-700 dark:text-slate-300">{formatDate(modalProject.startDate)}</div>
+                        <div className="text-[0.9rem] font-semibold text-slate-700 dark:text-slate-300">{formatStartDate(modalProject.startDate)}</div>
                       </div>
                       <div className="border-b border-slate-200/40 pb-2.5">
                         <div className="text-[0.72rem] uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1 font-extrabold">Дата окончания</div>
